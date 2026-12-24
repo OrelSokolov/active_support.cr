@@ -43,7 +43,10 @@ class Object
   end
 
   def in?(collection : String) : Bool
-    collection.includes?(self.as(String))
+    # No .as(String): String#includes? takes both Char and String, and a
+    # Char receiver is legitimate (stdlib 1.22 bcrypt calls
+    # char.in?(Base64::ALPHABET)); the cast broke that instantiation.
+    collection.includes?(self)
   end
 
   def presence_in(collection : Enumerable) : self?

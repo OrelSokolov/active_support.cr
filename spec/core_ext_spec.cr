@@ -30,6 +30,18 @@ describe "ActiveSupport core_ext (Iteration 0 slice)" do
     end
   end
 
+  describe "in?" do
+    it "char receiver against a String collection (stdlib bcrypt calls this)" do
+      'a'.in?("abc").should be_true
+      'z'.in?("abc").should be_false
+    end
+
+    it "String receiver against a String collection" do
+      "a".in?("abc").should be_true
+      "abcd".in?("abc").should be_false
+    end
+  end
+
   describe "presence" do
     it "returns value when present, nil otherwise" do
       "".presence.should be_nil
