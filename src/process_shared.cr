@@ -21,7 +21,13 @@ lib LibPShm
   PROT_READ  = 1
   PROT_WRITE = 2
   MAP_SHARED = 0x01
-  MAP_ANON   = 0x20
+  # Linux: MAP_ANON=0x20; на darwin 0x20 — исторический MAP_RENAME,
+  # анонимные страницы там MAP_ANON=0x1000.
+  {% if flag?(:darwin) %}
+    MAP_ANON = 0x1000
+  {% else %}
+    MAP_ANON = 0x20
+  {% end %}
 
   # Linux errno (asm-generic: одинаковые на glibc/musl, x86_64/aarch64).
   EOWNERDEAD = 130
@@ -36,10 +42,15 @@ lib LibPShm
 
   # Остальные pthread_mutex_* уже объявлены в LibC stdlib (с типами
   # PthreadMutexT/PthreadMutexattrT) — ре-декларация с другой сигнатурой
-  # запрещена; этих трёх в stdlib нет.
+  # запрещена; этих в stdlib нет. На darwin robust-мьютексов в SDK нет
+  # (pthread_mutexattr_setrobust/pthread_mutex_consistent не объявлены
+  # и не экспортируются) — их объявления и вызовы закрыты веткой
+  # только для не-darwin.
   fun pthread_mutexattr_setpshared(attr : LibC::PthreadMutexattrT*, pshared : Int32) : Int32
-  fun pthread_mutexattr_setrobust(attr : LibC::PthreadMutexattrT*, robust : Int32) : Int32
-  fun pthread_mutex_consistent(mutex : LibC::PthreadMutexT*) : Int32
+  {% unless flag?(:darwin) %}
+    fun pthread_mutexattr_setrobust(attr : LibC::PthreadMutexattrT*, robust : Int32) : Int32
+    fun pthread_mutex_consistent(mutex : LibC::PthreadMutexT*) : Int32
+  {% end %}
 end
 
 module ActiveSupport
@@ -84,8 +95,13 @@ module ActiveSupport
       begin
         rc = LibPShm.pthread_mutexattr_setpshared(pointerof(attr), LibPShm::PTHREAD_PROCESS_SHARED)
         raise "setpshared failed rc=#{rc}" unless rc == 0
-        rc = LibPShm.pthread_mutexattr_setrobust(pointerof(attr), LibPShm::PTHREAD_MUTEX_ROBUST)
-        raise "setrobust failed rc=#{rc}" unless rc == 0
+        # На darwin нет robust-мьютексов — process-shared без robust; для однопроцессного локального прогона
+        # (stdlib-транспорт) семантика та же, авто-освобождение при смерти
+        # держателя не предоставляется.
+        {% unless flag?(:darwin) %}
+          rc = LibPShm.pthread_mutexattr_setrobust(pointerof(attr), LibPShm::PTHREAD_MUTEX_ROBUST)
+          raise "setrobust failed rc=#{rc}" unless rc == 0
+        {% end %}
         rc = LibC.pthread_mutex_init(ptr.as(LibC::PthreadMutexT*), pointerof(attr))
         raise "pthread_mutex_init failed rc=#{rc}" unless rc == 0
       ensure
@@ -100,14 +116,19 @@ module ActiveSupport
     # Блокирующий захват. EOWNERDEAD — прошлый держатель умер, не
     # отпустив: лок наш, состояние критической секции на совести
     # вызывающего (SQLite-транзакция атомарна — продолжаем).
+    # На darwin robust-флаг не ставится (см. init_at) — ветки нет.
     def lock : Nil
       rc = LibC.pthread_mutex_lock(@ptr.as(LibC::PthreadMutexT*))
-      if rc == LibPShm::EOWNERDEAD
-        rc2 = LibPShm.pthread_mutex_consistent(@ptr.as(LibC::PthreadMutexT*))
-        raise "pthread_mutex_consistent failed rc=#{rc2}" unless rc2 == 0
-      elsif rc != 0
-        raise "pthread_mutex_lock failed rc=#{rc}"
-      end
+      {% unless flag?(:darwin) %}
+        if rc == LibPShm::EOWNERDEAD
+          rc2 = LibPShm.pthread_mutex_consistent(@ptr.as(LibC::PthreadMutexT*))
+          raise "pthread_mutex_consistent failed rc=#{rc2}" unless rc2 == 0
+        elsif rc != 0
+          raise "pthread_mutex_lock failed rc=#{rc}"
+        end
+      {% else %}
+        raise "pthread_mutex_lock failed rc=#{rc}" unless rc == 0
+      {% end %}
     end
 
     def unlock : Nil
