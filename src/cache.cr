@@ -146,8 +146,14 @@ module ActiveSupport
       end
 
       def clear : Nil
-        Dir.glob(File.join(@directory, "**", "*")).each do |path|
-          File.delete(path) if File.file?(path)
+        # file_path puts entries directly in @directory. No Dir.glob here: its
+        # patterns need `/` separators while File.join yields `\` on Windows,
+        # where the glob matched nothing (FileStore contract `clear`).
+        return unless Dir.exists?(@directory)
+
+        Dir.each_child(@directory) do |name|
+          path = File.join(@directory, name)
+          File.delete(path) if name.ends_with?(".cache") && File.file?(path)
         end
       end
 

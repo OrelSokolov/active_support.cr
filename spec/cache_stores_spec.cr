@@ -130,7 +130,7 @@ if REDIS_OK
     "RedisCacheStore", "redis")
 else
   it "redis cache store (requires redis-server)" do
-    pending "redis-server not available"
+    pending! "redis-server not available"
   end
 end
 
@@ -159,7 +159,7 @@ if PG_CACHE_OK
   end
 else
   it "pg cache store (requires PostgreSQL)" do
-    pending "PostgreSQL not available"
+    pending! "PostgreSQL not available"
   end
 end
 

@@ -56,7 +56,14 @@ module ActiveSupport
     end
 
     def localtime : Time
-      @time.in(Time::Location.local)
+      # Ruby's Time#utc? is true only for times explicitly in UTC; a time moved
+      # to the system zone is never utc?, even when that zone is UTC (oracle
+      # tz_localtime). Crystal's Location.local is the UTC singleton on UTC
+      # hosts and any zero-offset location named "UTC" compares equal to it,
+      # so use the equivalent fixed zone (zone name "+00:00" instead of "UTC").
+      location = Time::Location.local
+      location = Time::Location.fixed("+00:00", 0) if location.utc?
+      @time.in(location)
     end
 
     def utc_offset : Int32
