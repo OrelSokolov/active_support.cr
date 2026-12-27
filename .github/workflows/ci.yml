@@ -65,7 +65,7 @@ jobs:
       # spec/crypto_oracle_spec.cr decrypts the port's tokens with the real gem
       - uses: ruby/setup-ruby@v1
         with:
-          ruby: "3.3"
+          ruby-version: "3.3"
       - run: shards install
       - run: gem install activesupport -v 8.1.4 --no-document
       - run: crystal spec
