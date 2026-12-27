@@ -1,0 +1,3 @@
+# Keep LF everywhere: oracle/*.yml and *.tsv fixtures are read line by line
+# with split('\t') / chomp, and CRLF checkouts on Windows would break that.
+* text=auto eol=lf

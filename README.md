@@ -1,5 +1,7 @@
 # active_support.cr
 
+[![CI](https://github.com/OrelSokolov/active_support.cr/actions/workflows/ci.yml/badge.svg)](https://github.com/OrelSokolov/active_support.cr/actions/workflows/ci.yml)
+
 A Crystal port of Rails **ActiveSupport 8.1.4** — core extensions
 (`blank?`, Duration, date math, Inflector, deep hash ops), Concern,
 delegate, Notifications, cache stores, I18n, number helpers, message
@@ -127,3 +129,9 @@ including 19 `tz_*` timezone cases) are recorded with the real
 activesupport 8.1.4 and replayed unchanged; cache stores are additionally
 verified against a real redis-server (`oracle/cache_stores_cases.rb`)
 and a shared contract spec runs across all four stores.
+
+GitHub Actions (`.github/workflows/ci.yml`) runs on every push/PR:
+type-checks shard + specs for linux/macOS/Windows x86_64 & aarch64 targets,
+runs the suite natively on Linux, macOS and Windows (Crystal latest, plus
+the minimum 1.21 on Linux), and runs the Redis/PG store specs against real
+`redis`/`postgres` service containers.
