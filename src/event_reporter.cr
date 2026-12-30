@@ -352,7 +352,10 @@ module ActiveSupport
       # caller[0] is this method, [1] is notify, [1 + depth] the emitter.
       frames = caller
       frame = frames[1 + depth]? || return nil
-      if (m = frame.match(/\A(.+?):(\d+):\d+ in '(.+)'\z/))
+      # A frame is "file:line:column in 'label'" — except on Windows, where
+      # CallStack's DbgHelp decoder has no column (it is always 0 and
+      # format_backtrace_frame omits it): "file:line in 'label'".
+      if (m = frame.match(/\A(.+?):(\d+)(?::\d+)? in '(.+)'\z/))
         Event::SourceLocation.new(m[1], m[2].to_i, m[3])
       end
     end
