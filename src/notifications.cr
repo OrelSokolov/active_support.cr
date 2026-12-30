@@ -2,8 +2,8 @@
 #
 # P0 semantics (mirrors the vendored oracle/rails-tests/notifications_test.rb
 # where sync): instrument runs the block, publishes the event to every
-# subscriber matching the name (exact match or prefix "sql.*" patterns
-# are NOT globbed in P0 — exact or trailing `.*` suffix).
+# subscriber matching the name — exact, trailing "sql.*" and leading
+# "*.namespace" patterns (the form StructuredEventSubscriber attaches with).
 
 module ActiveSupport
   module Notifications
@@ -33,6 +33,8 @@ module ActiveSupport
     end
 
     @@subscribers = [] of Tuple(String?, Proc(Event, Nil))
+    # Stable ids aligned with @@subscribers (subscribe → unsubscribe).
+    @@ids = [] of String
 
     def self.instrument(name : String, payload : Hash(String, ActiveSupport::Any) = {} of String => ActiveSupport::Any)
       event = Event.new(name, payload)
@@ -64,16 +66,23 @@ module ActiveSupport
       end
     end
 
-    # subscribe("sql.query") { |event| ... } or subscribe { |event| ... }
-    # (all events). Returns the subscriber object for unsubscribe.
+    # subscribe("sql.query") { |event| ... }, subscribe("*.rails") { ... }
+    # (leading wildcard) or subscribe { |event| ... } (all events).
+    # Returns the subscriber id for unsubscribe.
     def self.subscribe(pattern : String | Nil = nil, &callback : Event -> _) : String
       wrapper = ->(event : Event) { callback.call(event); nil }
       @@subscribers << {pattern.as(String?), wrapper}
-      "subscriber:#{pattern.inspect}:#{@@subscribers.size}"
+      id = "subscriber:#{pattern.inspect}:#{@@subscribers.size}"
+      @@ids << id
+      id
     end
 
     def self.unsubscribe(subscriber : String)
-      @@subscribers.reject! { |p, _| "subscriber:#{p.inspect}:#{@@subscribers.size}" == subscriber }
+      if (index = @@ids.index(subscriber))
+        @@subscribers.delete_at(index)
+        @@ids.delete_at(index)
+      end
+      nil
     end
 
     def self.subscribers : Array(Tuple(String?, Proc(Event, Nil)))
@@ -82,13 +91,19 @@ module ActiveSupport
 
     def self.clear
       @@subscribers.clear
+      @@ids.clear
     end
 
+    # Rails patterns: exact name, trailing ".*" ("sql.*") and leading
+    # "*." ("*.rails") — the form ActiveSupport::Subscriber attaches with.
     private def self.match?(pattern : String, name : String) : Bool
       return true if pattern == name
       if pattern.ends_with?(".*")
         prefix = pattern.rchop(".*")
         name.starts_with?(prefix + ".")
+      elsif pattern.starts_with?("*.")
+        suffix = pattern.lchop("*.")
+        name.ends_with?(".#{suffix}")
       else
         false
       end

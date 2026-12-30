@@ -4,7 +4,8 @@
 
 A Crystal port of Rails **ActiveSupport 8.1.4** — core extensions
 (`blank?`, Duration, date math, Inflector, deep hash ops), Concern,
-delegate, Notifications, cache stores, I18n, number helpers, message
+delegate, Notifications, structured event reporting (`Rails.event`,
+Rails 8.1), cache stores, I18n, number helpers, message
 verification/encryption and time zones. Namespace `ActiveSupport`
 mirrors the original 1:1; the goal is that Ruby snippets from the Rails
 docs work unchanged. Estimated parity ~85%. Core extensions are
@@ -56,6 +57,56 @@ class Entry
 end
 ```
 
+### Structured events — `ActiveSupport::EventReporter` (Rails 8.1 `Rails.event`)
+
+Port of Rails 8.1's structured event reporting: one application-wide
+reporter (`ActiveSupport.event_reporter`, exposed as `CRails.event` by
+railties.cr) delivers events synchronously, in-process, to subscribers.
+A subscriber is any object with `#emit(event)` — that one method is the
+plug-in interface: a log subscriber, a JSON exporter, a Rabbit/Redis
+bridge, and a recording subscriber as the test double.
+
+```crystal
+# A subscriber (app/subscribers/log_subscriber.cr — any object with #emit).
+class LogSubscriber
+  include ActiveSupport::EventSubscriber
+  def needs_source_location? : Bool  # the stack walk is not free
+    false
+  end
+
+  def emit(event : ActiveSupport::Event) : Nil
+    Log.info { event.to_s } # "[user.signup] user_id=123 at file:line"
+  end
+end
+
+ActiveSupport.event_reporter.subscribe(LogSubscriber.new)
+ActiveSupport.event_reporter.subscribe(other) { |event| event.name.starts_with?("user.") } # name-only filter
+
+ActiveSupport.event_reporter.notify("user.signup", user_id: 123)      # keyword or Hash payload
+ActiveSupport.event_reporter.notify("queue.changed", {"user_id" => 1})
+ActiveSupport.event_reporter.tagged("graphql") { notify("query.run") } # tags: {"graphql" => true}
+ActiveSupport.event_reporter.set_context(request_id: request_id)      # fiber-local, cleared per request by railties.cr
+ActiveSupport.event_reporter.debug("sql.query")                       # only in debug mode / with_debug { }
+ActiveSupport.event_reporter.emitting?("user.signup")                 # anyone listening? skip building payloads
+```
+
+The event (`ActiveSupport::Event`) carries `name`, `payload`, `tags`,
+`context`, `timestamp` (unix ns) and `source_location` (only when a
+receiving subscriber needs it). Tags and context are fiber-local, like
+`CurrentAttributes`. Subscriber exceptions are reported to
+`EventReporter.error_handler` (a logger by default) and never break the
+emitter unless `raise_on_error = true`.
+
+`ActiveSupport::StructuredEventSubscriber.attach_to(:namespace)` bridges
+`ActiveSupport::Notifications` (`"*.namespace"`) into the reporter —
+each notification is republished as a structured event (override `shape`
+to rename/reshape).
+
+In an application the Rails 8.1 conventions apply unchanged: subscribers
+live in `app/subscribers/`, `config/initializers/event_subscribers.rb`
+registers them, models/controllers/services emit with
+`CRails.event.notify(...)`.
+
 
 ## Feature comparison vs activesupport 8.1.4
 
@@ -92,7 +143,9 @@ end
 | `attr_reader / attr_writer / attr_accessor` | ✅ | Re-exported from the [attr_reader.cr](https://github.com/OrelSokolov/attr_reader.cr) shard; Ruby symbol args (`:foo`) and typed declarations accepted | ✅ |
 | `delegate :x, to: :y, prefix:, allow_nil:` / `delegate_missing_to` | ✅ | Macros | ✅ |
 | `mattr_accessor/cattr_accessor, class_attribute, thread_mattr_*` | ✅ | Macros over `@@`/fiber-locals | ✅ |
-| `ActiveSupport::Notifications` (`instrument/subscribe/publish`) | ✅ | Same | ✅ |
+| `ActiveSupport::Notifications` (`instrument/subscribe/publish`) | ✅ | Same (patterns: exact, `sql.*`, `*.namespace`) | ✅ |
+| `ActiveSupport::EventReporter` (Rails 8.1 `Rails.event`: `notify/debug/tagged/set_context/subscribe(+filter)/unsubscribe/emitting?`) | ✅ | Same; typed `ActiveSupport::Event` struct, fiber-local tags/context, `error_handler` in place of `Rails.error`; no ParameterFilter | 🔶 |
+| `ActiveSupport::StructuredEventSubscriber` (Notifications → event bridge) | ✅ | Republishes notifications as-is, `shape` to rename/reshape (no per-event method dispatch — no runtime `send` in Crystal) | 🔶 |
 | `ActiveSupport::Cache`: `MemoryStore, NullStore, FileStore`; `fetch/read/write/exist?/delete, expires_in:, race_condition_ttl:` | ✅ | Same Store API | ✅ |
 | `RedisCacheStore` | ✅ | `adapters/redis_cache.cr` (SET/GET EX, INCRBY counters, namespace); stores raw strings — INCR on a `write`-stored integer succeeds (Rails wraps values in a coder and returns nil) | 🔶 |
 | `SolidCache` (PG table) | separate gem | `adapters/pg_cache.cr`: `solid_cache_entries(key, value, expires_at)` + atomic SQL counters + `delete_expired` | 🔶 |
@@ -117,6 +170,14 @@ end
   process-global (like Rails' `Time.zone=`).
 - FileStore writes timestamps with sub-second precision (expiry < 1 s).
 - Cache stores keep raw string values (see RedisCacheStore row).
+- Event payloads/tags/context are `Hash(String, Any)` with string keys
+  (Ruby symbol keys become strings, as in Notifications); a `**kwargs`
+  payload is accepted. Notifications payloads must already be typed
+  `Hash(String, Any)` — a literal `{"a" => 1}` is `Hash(String, Int32)`
+  and is rejected by the port's `Event`.
+- Event reporter: a bare splat/`**kwargs` overload needs at least one
+  argument in Crystal, so `tagged(section: "x") { }` (no positional
+  names) and `notify("name")` (no payload) are separate overloads.
 
 ## Testing
 
@@ -124,7 +185,9 @@ end
 crystal spec
 ```
 
-Suite: 323/323. Oracle specs (`oracle/cases.rb` → `expected.yml`,
+Suite: 357 examples (event reporter: 18 behavioral, no oracle —
+activesupport's own `event_reporter_test.rb` exercises Ruby
+frozen-hash/symbol semantics). Oracle specs (`oracle/cases.rb` → `expected.yml`,
 including 19 `tz_*` timezone cases) are recorded with the real
 activesupport 8.1.4 and replayed unchanged; cache stores are additionally
 verified against a real redis-server (`oracle/cache_stores_cases.rb`)
